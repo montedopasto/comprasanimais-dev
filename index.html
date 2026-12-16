@@ -860,7 +860,7 @@ let shareActive=true, shareConnected=false;
 async function resumoSharePoint(interactive){
  if(!outlook)throw Error("Microsoft 365 indisponível. Recarrega a página.");
  await outlookInit;
- const scopes=["Files.Read"];
+ const scopes=["Files.Read.All"];
  const accounts=outlook.getAllAccounts();
  const account=outlook.getActiveAccount()||(accounts.length===1?accounts[0]:null);
  let auth;
@@ -876,7 +876,7 @@ async function resumoSharePoint(interactive){
  const response=await fetch("https://graph.microsoft.com/v1.0/drives/b!tDspHS-8_06fSneRoEVGiIzQ_wwWK5dJhqGpmrL0k_yVQ7fm29iyQ7jbVXGCuMch/items/01NEJB4KG2YWC65ZBPJVHJM7ZRGFLVOWR6?$select=id,name,lastModifiedDateTime,@microsoft.graph.downloadUrl",{headers:{Authorization:"Bearer "+auth.accessToken},cache:"no-store"});
  if(!response.ok){
    if(response.status===401||response.status===403)shareConnected=false;
-   throw Error(response.status===403?"A conta não tem acesso ao resumo no SharePoint.":"SharePoint indisponível ("+response.status+").");
+   throw Error(response.status===403?"O SharePoint recusou a leitura do resumo (403). Confirma o acesso ao ficheiro e o consentimento Microsoft.":"SharePoint indisponível ("+response.status+").");
  }
  const meta=await response.json(),url=meta["@microsoft.graph.downloadUrl"];
  if(!url||!url.startsWith("https://")||meta.name.toUpperCase()!=="RESUMO ENTRADAS 2026.XLSX")throw Error("Confirma o resumo anual de 2026 no SharePoint.");
@@ -908,7 +908,7 @@ async function atualizarEntradas(file,interactive=false){
 }
 function viewEntradas(){
  let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Negócios fechados · Machos e fêmeas por produtor e data de carregamento</p></div></div>'+
- '<div class="panel"><h2>Resumo anual</h2><p class="muted">SharePoint · Resumo de 2026. Atualização ao abrir esta secção e a cada 5 minutos enquanto estiver visível. O Excel fica apenas em memória.</p><div class="actions">'+
+ '<div class="panel"><h2>Resumo anual</h2><p class="muted">SharePoint · RESUMO ENTRADAS 2026.xlsx. A autorização permite ler ficheiros a que a tua conta tem acesso. Atualização ao abrir esta secção e a cada 5 minutos enquanto estiver visível. O Excel fica apenas em memória.</p><div class="actions">'+
  '<button class="btn" id="shareEntries" '+(entradaBusy?'disabled':'')+'>'+(shareConnected?'Atualizar do SharePoint':'Ligar ao Microsoft 365')+'</button>'+(window.showDirectoryPicker?'<button class="btn" id="folderEntries">Escolher pasta sincronizada</button>':'')+
  '<label class="btn ghost">Abrir Excel<input hidden type="file" id="fileEntries" accept=".xlsx"></label></div><p role="status">'+esc(entradaInfo)+'</p></div>';
  const results=compararEntradas(S.deals,entradaRows||[]);
