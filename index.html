@@ -574,6 +574,7 @@ async function connectSheet(){
   showSheetConnection();
   try {
     await syncSheet();
+    verificarEntradas();
     if (S.view !== "form") render();
   } catch (error){
     sheetError = error.message;
@@ -824,7 +825,7 @@ function compararEntradas(deals,rows){
  }
  return out;
 }
-let entradaRows=null,entradaInfo="",entradaFolder=null,entradaBusy=false;
+let entradaRows=null,entradaInfo="",entradaBusy=false;
 async function lerResumo(file){
  if(!window.ExcelJS){
    await new Promise((ok,fail)=>{
@@ -856,26 +857,18 @@ async function lerResumo(file){
  compararEntradas([],rows);
  return rows;
 }
-let shareActive=true, shareConnected=false;
-async function resumoSharePoint(interactive){
+async function resumoSharePoint(){
  if(!outlook)throw Error("Microsoft 365 indisponível. Recarrega a página.");
  await outlookInit;
- const scopes=["Files.Read.All"];
+ const scopes=["Files.Read"];
  const accounts=outlook.getAllAccounts();
  const account=outlook.getActiveAccount()||(accounts.length===1?accounts[0]:null);
  let auth;
  if(account)try{auth=await outlook.acquireTokenSilent({scopes,account})}catch{}
- if(!auth){
-   shareConnected=false;
-   if(!interactive)throw Error("Inicia sessão com a conta da Monte do Pasto para consultar o resumo.");
-   try{auth=await outlook.acquireTokenPopup({scopes,...(account?{account}:{prompt:"select_account"})})}
-   catch(e){throw Error("Ligação Microsoft não concluída ("+(e.errorCode||"autorização necessária")+").")}
- }
- outlook.setActiveAccount(auth.account);
- shareConnected=true;
+ if(!auth)throw Error("Sessão Microsoft indisponível.");
  const response=await fetch("https://graph.microsoft.com/v1.0/drives/b!tDspHS-8_06fSneRoEVGiIzQ_wwWK5dJhqGpmrL0k_yVQ7fm29iyQ7jbVXGCuMch/items/01NEJB4KG2YWC65ZBPJVHJM7ZRGFLVOWR6?$select=id,name,lastModifiedDateTime,@microsoft.graph.downloadUrl",{headers:{Authorization:"Bearer "+auth.accessToken},cache:"no-store"});
  if(!response.ok){
-   if(response.status===401||response.status===403)shareConnected=false;
+
    throw Error(response.status===403?"O SharePoint recusou a leitura do resumo (403). Confirma o acesso ao ficheiro e o consentimento Microsoft.":"SharePoint indisponível ("+response.status+").");
  }
  const meta=await response.json(),url=meta["@microsoft.graph.downloadUrl"];
@@ -884,37 +877,32 @@ async function resumoSharePoint(interactive){
  if(!download.ok)throw Error("Falha na leitura do Excel ("+download.status+").");
  return new File([await download.blob()],meta.name,{lastModified:Date.parse(meta.lastModifiedDateTime)});
 }
-document.addEventListener("click",e=>{
- if(e.target.id==="shareEntries"&&!entradaBusy){entradaFolder=null;shareActive=true;atualizarEntradas(null,true)}
-});
-setInterval(()=>{if(shareActive&&shareConnected&&!document.hidden&&S.view==="entradas")atualizarEntradas()},300000);
-async function atualizarEntradas(file,interactive=false){
- if(entradaBusy)return;
- entradaBusy=true;entradaInfo="A ler o resumo anual…";entradaRows=null;
+function verificarEntradas(){
+ if(document.hidden||entradaBusy||!S.deals.some(d=>d.estado==="fechado"))return;
+ atualizarEntradas();
+}
+setInterval(verificarEntradas,300000);
+document.addEventListener("visibilitychange",verificarEntradas);
+async function atualizarEntradas(){
+ entradaBusy=true;
  const refresh=()=>{if(S.view==="entradas")$("#main").innerHTML=viewEntradas()};
  refresh();
  try{
-   if(!file&&shareActive)file=await resumoSharePoint(interactive);
-   if(!file){
-     const found=[];
-     for await(const h of entradaFolder.values())if(h.kind==="file"&&/^resumo entradas \d{4}\.xlsx$/i.test(h.name))found.push(h);
-     if(found.length!==1)throw Error("Seleciona a pasta Listagem Entradas de um único ano.");
-     file=await found[0].getFile();
-   }
+   const file=await resumoSharePoint();
    entradaRows=await lerResumo(file);
-   entradaInfo=(shareActive?'SharePoint · ':'Local · ')+file.name+" · "+new Set(entradaRows.map(r=>r.id)).size+" animais · ficheiro atualizado em "+new Date(file.lastModified).toLocaleString("pt-PT");
- }catch(e){entradaInfo=(e.message.startsWith("Inicia sessão")?"":"Não foi possível validar. ")+e.message}
- finally{entradaBusy=false;refresh()}
+   entradaInfo="Resumo atualizado em "+new Date(file.lastModified).toLocaleString("pt-PT");
+ }catch(e){
+   entradaRows=null;
+   entradaInfo="Validação pendente. "+(e.message.includes("403")?"O SharePoint recusou o acesso ao resumo.":e.message.includes("Sessão")?"Sessão Microsoft indisponível.":"Não foi possível ler o resumo anual.");
+ }finally{entradaBusy=false;refresh()}
 }
 function viewEntradas(){
- let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Negócios fechados · Machos e fêmeas por produtor e data de carregamento</p></div></div>'+
- '<div class="panel"><h2>Resumo anual</h2><p class="muted">SharePoint · RESUMO ENTRADAS 2026.xlsx. A autorização permite ler ficheiros a que a tua conta tem acesso. Atualização ao abrir esta secção e a cada 5 minutos enquanto estiver visível. O Excel fica apenas em memória.</p><div class="actions">'+
- '<button class="btn" id="shareEntries" '+(entradaBusy?'disabled':'')+'>'+(shareConnected?'Atualizar do SharePoint':'Ligar ao Microsoft 365')+'</button>'+(window.showDirectoryPicker?'<button class="btn" id="folderEntries">Escolher pasta sincronizada</button>':'')+
- '<label class="btn ghost">Abrir Excel<input hidden type="file" id="fileEntries" accept=".xlsx"></label></div><p role="status">'+esc(entradaInfo)+'</p></div>';
+ let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Machos e fêmeas por negócio fechado</p></div></div>';
  const results=compararEntradas(S.deals,entradaRows||[]);
  if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
+ html+='<p class="muted small" role="status">'+esc(entradaBusy?"A atualizar entradas…":entradaInfo)+'</p>';
  for(const x of results){
-   const outside=shareActive&&!((x.d.periodoCarregamento==="semana"?x.d.semanaCarregamento:x.d.dataCarregamento)||"").startsWith("2026-"); const state=entradaRows?(outside?"Fora do resumo de 2026":x.status):"Sem validação",show=!outside&&x.matches.length&&state!=="Por identificar";
+   const outside=!((x.d.periodoCarregamento==="semana"?x.d.semanaCarregamento:x.d.dataCarregamento)||"").startsWith("2026-"); const state=entradaRows?(outside?"Fora do resumo de 2026":x.status):"Validação pendente",show=!outside&&x.matches.length&&state!=="Por identificar";
    html+='<section class="panel" style="margin-top:16px"><div class="head"><div><h2>'+esc(nomeV(x.d))+'</h2><p class="muted">'+esc(loadingSummary(x.d,dateLong))+'</p></div><strong style="color:'+(state==="Validado"?"#80d888":state==="Divergência"?"#ff968b":"inherit")+'">'+state+'</strong></div>'+
    '<div style="overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>Sexo</th><th>Comprados</th><th>Recebidos</th><th>Diferença</th></tr></thead><tbody>'+
    ["M","F"].map(k=>'<tr><td>'+(k==="M"?"Machos":"Fêmeas")+'</td><td>'+x.q[k]+'</td><td>'+(show?x.actual[k]:"—")+'</td><td>'+(show?x.actual[k]-x.q[k]:"—")+'</td></tr>').join("")+'</tbody></table></div>'+
@@ -923,14 +911,6 @@ function viewEntradas(){
  }
  return html;
 }
-document.addEventListener("change",e=>{if(e.target.id==="fileEntries"&&e.target.files[0]&&!entradaBusy){shareActive=false;entradaFolder=null;atualizarEntradas(e.target.files[0])}});
-document.addEventListener("click",async e=>{
- if(e.target.id!=="folderEntries"||entradaBusy)return;
- try{entradaFolder=await window.showDirectoryPicker({mode:"read"});shareActive=false;await atualizarEntradas()}
- catch(err){if(err.name!=="AbortError")toast("Pasta indisponível. Abre o Excel diretamente.")}
-});
-window.addEventListener("focus",()=>{if((entradaFolder||shareActive&&shareConnected)&&S.view==="entradas")atualizarEntradas()});
-
 function viewLista(){
   let h = `<div class="head"><div><h1>Negócios</h1><p class="lead">Cada compra leva dois emails: o do acordo, quando se fecham as condições com o vendedor, e o dos valores, depois da pesagem.</p></div><button class="btn" data-go="novo">Novo negócio</button></div>`;
   if (S.loading) return h + `<p class="muted">A carregar negócios…</p>`;
@@ -1090,7 +1070,7 @@ function render(){
 function go(view, id){
   S.view = view; if (id !== undefined) S.currentId = id;
   if (view === "novo"){ S.view = "form"; S.draft = newDraft(); }
-  render(); if(view==="entradas"&&(shareActive||entradaFolder))atualizarEntradas(); window.scrollTo(0, 0);
+  render(); if(view==="entradas")verificarEntradas(); window.scrollTo(0, 0);
 }
 document.addEventListener("click", async e => {
   const t = e.target.closest("[data-go],[data-open],[data-act],[data-copy],[data-copyfirst],[data-draft],[data-seq]"); if (!t) return;
@@ -1133,7 +1113,7 @@ document.addEventListener("click", async e => {
     }
     if (a === "reabrir") d.estado = "aberto";
     t.disabled = true;
-    try { await saveDeal(d); toast(a === "fechar" ? "Negócio fechado." : a === "reabrir" ? "Negócio reaberto." : "Pesos guardados."); if (a === "save-fecho") t.disabled = false; else render(); }
+    try { await saveDeal(d); toast(a === "fechar" ? "Negócio fechado." : a === "reabrir" ? "Negócio reaberto." : "Pesos guardados."); if(d.estado==="fechado")verificarEntradas(); if (a === "save-fecho") t.disabled = false; else render(); }
     catch(err){ toast(errMsg(err)); t.disabled = false; }
     return;
   }
