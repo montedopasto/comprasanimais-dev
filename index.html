@@ -130,6 +130,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   <nav aria-label="Secções">
     <button data-go="lista">Negócios</button>
     <button data-go="novo">Novo negócio</button>
+    <button data-go="entradas">Entradas</button>
     <button data-go="definicoes">Definições</button>
   </nav>
 </div></header>
@@ -775,6 +776,128 @@ function assistBox(kind){
     <textarea id="ai_txt" rows="3">${esc(PESO_EX)}</textarea>
     <div class="row"><button class="btn ghost" id="mic_btn" data-act="mic" aria-pressed="false" hidden>Falar</button><button class="btn" id="ai_btn" data-act="ai-peso">Ler pesos</button><span class="status" id="ai_status" aria-live="polite"></span></div></section>`;
 }
+
+function nomeEntrada(v){
+ return String(v||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase()
+ .replace(/SR\.ª/g,"SRA").replace(/ª/g,"A").replace(/[^A-Z0-9]+/g," ").trim().replace(/^(?:(?:SRA|SR|SENHOR|SENHORA|DONA|D|DR|DRA|ENG) )+/,"").trim();
+}
+function diaEntrada(v){
+ if(v instanceof Date && !isNaN(v))return v.toISOString().slice(0,10);
+ if(typeof v==="number"&&v>30000&&v<80000)return new Date((Math.floor(v)-25569)*86400000).toISOString().slice(0,10);
+ let s=String(v||"").trim(),m=s.match(/^(\d\d?)\/(\d\d?)\/(\d{4})/);
+ return m?m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0"):s.match(/^\d{4}-\d\d-\d\d/)?.[0]||"";
+}
+function compararEntradas(deals,rows){
+ const used=new Map(), seen=new Map();
+ for(const r of rows){
+   const old=seen.get(r.id);
+   if(old && JSON.stringify(old)!==JSON.stringify(r)) throw Error("Há registos contraditórios para o mesmo SIA.");
+   seen.set(r.id,r);
+ }
+ const out=deals.filter(d=>d.estado==="fechado").map(d=>{
+   const n=nomeEntrada(d.vendedor), semana=d.periodoCarregamento==="semana",dia=semana?d.semanaCarregamento:d.dataCarregamento;
+   const q={M:0,F:0}, actual={M:0,F:0},f=fechoOf(d).l;
+   let invalid=false;
+   for(const l of lotesOf(d)){
+     const x=f[l.id]||{},num=Number(x.n);
+     if(!num&&!Number(x.peso)&&!x.n)continue;
+     if(!Number.isInteger(num)||num<=0||!["M","F"].includes(l.sexo))invalid=true;
+     else q[l.sexo]+=num;
+   }
+   const matches=[],near=new Set(),groups=new Set();
+   if(n&&dia)for(const r of seen.values()){
+     if(semana?loadingWeek(r.date)?.monday!==dia:r.date!==dia)continue;
+     const o=nomeEntrada(r.origin);
+     if(o!==n){
+       const tokens=n.split(" ").filter(t=>t.length>2);
+       if(tokens.length>=2&&tokens.every(t=>o.split(" ").includes(t)))near.add(r.origin);
+       continue;
+     }
+     matches.push(r);groups.add(JSON.stringify([r.date,r.guide,r.buyer]));
+     used.set(r.id,(used.get(r.id)||0)+1);
+     if(["M","F"].includes(r.sex))actual[r.sex]++;else invalid=true;
+   }
+   return {d,q,actual,matches,near:[...near],invalid:invalid||!n||!dia||!q.M&&!q.F||groups.size>1||near.size>0};
+ });
+ for(const x of out){
+   x.status=!rows?"Sem dados":x.invalid||x.matches.some(r=>used.get(r.id)>1)?"Por identificar":!x.matches.length?"Aguarda entrada":x.q.M===x.actual.M&&x.q.F===x.actual.F?"Validado":"Divergência";
+ }
+ return out;
+}
+let entradaRows=null,entradaInfo="",entradaFolder=null,entradaBusy=false;
+async function lerResumo(file){
+ if(!window.ExcelJS){
+   await new Promise((ok,fail)=>{
+    const el=document.createElement("script");el.src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
+    el.onload=ok;el.onerror=()=>fail(Error("Falha ao carregar o leitor Excel."));document.head.append(el);
+   });
+ }
+ const book=new ExcelJS.Workbook();await book.xlsx.load(await file.arrayBuffer());
+ const rows=[];
+ for(const sheet of book.worksheets){
+   let cols;
+   sheet.eachRow((row,i)=>{
+     if(!cols){
+       if(i>20)return;
+       const headers=Array.from(row.values,v=>nomeEntrada(v));
+       const idx=["N O SIA","SEXO","ORIGEM","DATA ENTRADA","GUIA ENTRADA","COMPRADOR"].map(k=>headers.indexOf(k));
+       idx[0]=headers.findIndex(h=>/^(N O|NO|N|NR) SIA$/.test(h));
+       if(idx.every(j=>j>0))cols=idx;
+       return;
+     }
+     const [id,sex,origin,date,guide,buyer]=cols.map(j=>{const c=row.getCell(j);return c.type===ExcelJS.ValueType.Formula?c.result:c.value instanceof Date?c.value:typeof c.value==="number"?c.value:c.text.trim()});
+     if(!id&&!origin&&!sex)return;
+     if(!id||!origin||!diaEntrada(date))throw Error("Dados incompletos na linha "+i+" de "+sheet.name);
+     rows.push({id:String(id).trim().toUpperCase(),sex:nomeEntrada(sex),origin:String(origin),date:diaEntrada(date),guide:String(guide||""),buyer:String(buyer||"")});
+   });
+   if(cols)break;
+ }
+ if(!rows.length)throw Error("Sem entradas reconhecidas. Seleciona o resumo anual.");
+ compararEntradas([],rows);
+ return rows;
+}
+async function atualizarEntradas(file){
+ if(entradaBusy)return;
+ entradaBusy=true;entradaInfo="A ler o resumo anual…";entradaRows=null;
+ const refresh=()=>{if(S.view==="entradas")$("#main").innerHTML=viewEntradas()};
+ refresh();
+ try{
+   if(!file){
+     const found=[];
+     for await(const h of entradaFolder.values())if(h.kind==="file"&&/^resumo entradas \d{4}\.xlsx$/i.test(h.name))found.push(h);
+     if(found.length!==1)throw Error("Seleciona a pasta Listagem Entradas de um único ano.");
+     file=await found[0].getFile();
+   }
+   entradaRows=await lerResumo(file);
+   entradaInfo=file.name+" · "+new Set(entradaRows.map(r=>r.id)).size+" animais · ficheiro atualizado em "+new Date(file.lastModified).toLocaleString("pt-PT");
+ }catch(e){entradaInfo="Não foi possível validar. "+e.message}
+ finally{entradaBusy=false;refresh()}
+}
+function viewEntradas(){
+ let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Negócios fechados · Machos e fêmeas por produtor e data de carregamento</p></div></div>'+
+ '<div class="panel"><h2>Resumo anual</h2><p class="muted">Escolhe a pasta Listagem Entradas sincronizada pelo OneDrive ou abre o Excel. Os dados ficam apenas em memória até fechares ou recarregares a página.</p><div class="actions">'+
+ (window.showDirectoryPicker?'<button class="btn" id="folderEntries">Escolher pasta sincronizada</button>':'')+
+ '<label class="btn ghost">Abrir Excel<input hidden type="file" id="fileEntries" accept=".xlsx"></label></div><p role="status">'+esc(entradaInfo)+'</p></div>';
+ const results=compararEntradas(S.deals,entradaRows||[]);
+ if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
+ for(const x of results){
+   const state=entradaRows?x.status:"Sem validação",show=x.matches.length&&state!=="Por identificar";
+   html+='<section class="panel" style="margin-top:16px"><div class="head"><div><h2>'+esc(nomeV(x.d))+'</h2><p class="muted">'+esc(loadingSummary(x.d,dateLong))+'</p></div><strong style="color:'+(state==="Validado"?"#80d888":state==="Divergência"?"#ff968b":"inherit")+'">'+state+'</strong></div>'+
+   '<div style="overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>Sexo</th><th>Comprados</th><th>Recebidos</th><th>Diferença</th></tr></thead><tbody>'+
+   ["M","F"].map(k=>'<tr><td>'+(k==="M"?"Machos":"Fêmeas")+'</td><td>'+x.q[k]+'</td><td>'+(show?x.actual[k]:"—")+'</td><td>'+(show?x.actual[k]-x.q[k]:"—")+'</td></tr>').join("")+'</tbody></table></div>'+
+   (state==="Por identificar"?'<p>Confirma o produtor, a data, os lotes e as guias. '+esc([...new Set([...x.near,...x.matches.map(r=>r.origin+" · "+r.guide)])].join(", "))+'</p>':'')+
+   '<button class="btn ghost" style="margin-top:12px" data-open="'+esc(x.d.id)+'">Ver negócio</button></section>';
+ }
+ return html;
+}
+document.addEventListener("change",e=>{if(e.target.id==="fileEntries"&&e.target.files[0]&&!entradaBusy){entradaFolder=null;atualizarEntradas(e.target.files[0])}});
+document.addEventListener("click",async e=>{
+ if(e.target.id!=="folderEntries"||entradaBusy)return;
+ try{entradaFolder=await window.showDirectoryPicker({mode:"read"});await atualizarEntradas()}
+ catch(err){if(err.name!=="AbortError")toast("Pasta indisponível. Abre o Excel diretamente.")}
+});
+window.addEventListener("focus",()=>{if(entradaFolder&&S.view==="entradas")atualizarEntradas()});
+
 function viewLista(){
   let h = `<div class="head"><div><h1>Negócios</h1><p class="lead">Cada compra leva dois emails: o do acordo, quando se fecham as condições com o vendedor, e o dos valores, depois da pesagem.</p></div><button class="btn" data-go="novo">Novo negócio</button></div>`;
   if (S.loading) return h + `<p class="muted">A carregar negócios…</p>`;
@@ -918,7 +1041,7 @@ function render(){
   const navKey = S.view === "negocio" ? "lista" : S.view === "form" ? (S.draft?.id ? "lista" : "novo") : S.view;
   const nb = document.querySelector(`nav button[data-go="${navKey}"]`); if (nb) nb.setAttribute("aria-current", "page");
   const m = $("#main");
-  m.innerHTML = S.view === "form" ? viewForm() : S.view === "negocio" ? viewNegocio() : S.view === "definicoes" ? viewDefs() : viewLista();
+  m.innerHTML = S.view === "entradas" ? viewEntradas() : S.view === "form" ? viewForm() : S.view === "negocio" ? viewNegocio() : S.view === "definicoes" ? viewDefs() : viewLista();
   refreshAssist();
   if (S.view === "form"){
     const week = loadingWeek(S.draft.semanaCarregamento || S.draft.dataCarregamento);
@@ -934,7 +1057,7 @@ function render(){
 function go(view, id){
   S.view = view; if (id !== undefined) S.currentId = id;
   if (view === "novo"){ S.view = "form"; S.draft = newDraft(); }
-  render(); window.scrollTo(0, 0);
+  render(); if(view==="entradas"&&entradaFolder)atualizarEntradas(); window.scrollTo(0, 0);
 }
 document.addEventListener("click", async e => {
   const t = e.target.closest("[data-go],[data-open],[data-act],[data-copy],[data-copyfirst],[data-draft],[data-seq]"); if (!t) return;
