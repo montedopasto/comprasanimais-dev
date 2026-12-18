@@ -796,22 +796,18 @@ function nomeEntrada(v){
  return String(v||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase()
  .replace(/SR\.ª/g,"SRA").replace(/ª/g,"A").replace(/[^A-Z0-9]+/g," ").trim().replace(/^(?:(?:SRA|SR|SENHOR|SENHORA|DONA|D|DR|DRA|ENG) )+/,"").trim();
 }
-function diaEntrada(v){
- if(v instanceof Date && !isNaN(v))return v.toISOString().slice(0,10);
- if(typeof v==="number"&&v>30000&&v<80000)return new Date((Math.floor(v)-25569)*86400000).toISOString().slice(0,10);
- let s=String(v||"").trim(),m=s.match(/^(\d\d?)\/(\d\d?)\/(\d{4})/);
- return m?m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0"):s.match(/^\d{4}-\d\d-\d\d/)?.[0]||"";
+let entradaRows=null,entradaInfo="",entradaBusy=false,entradaSig="";
+function pedidosDev(){
+ return S.deals.filter(d=>d.estado==="fechado").map(d=>{
+ const week=d.periodoCarregamento==="semana";
+ return {n:nomeEntrada(d.vendedor),dia:(week?loadingWeek(d.semanaCarregamento)?.monday:d.dataCarregamento)||"",week};
+ });
 }
 function compararEntradas(deals,rows){
- const used=new Map(), seen=new Map();
- for(const r of rows){
-   const old=seen.get(r.id);
-   if(old && JSON.stringify(old)!==JSON.stringify(r)) throw Error("Há registos contraditórios para o mesmo SIA.");
-   seen.set(r.id,r);
- }
- const out=deals.filter(d=>d.estado==="fechado").map(d=>{
-   const n=nomeEntrada(d.vendedor), semana=d.periodoCarregamento==="semana",dia=semana?d.semanaCarregamento:d.dataCarregamento;
-   const q={M:0,F:0}, actual={M:0,F:0},f=fechoOf(d).l;
+ const requests=pedidosDev();
+ return deals.filter(d=>d.estado==="fechado").map((d,i)=>{
+ const {n,dia,week}=requests[i],r=rows?.[i];
+    const q={M:0,F:0},f=fechoOf(d).l;
    let invalid=false;
    for(const l of lotesOf(d)){
      const x=f[l.id]||{},num=Number(x.n);
@@ -819,109 +815,43 @@ function compararEntradas(deals,rows){
      if(!Number.isInteger(num)||num<=0||!["M","F"].includes(l.sexo))invalid=true;
      else q[l.sexo]+=num;
    }
-   const matches=[],near=new Set(),groups=new Set();
-   if(n&&dia)for(const r of seen.values()){
-     if(semana?loadingWeek(r.date)?.monday!==dia:r.date!==dia)continue;
-     const o=nomeEntrada(r.origin);
-     if(o!==n){
-       const tokens=n.split(" ").filter(t=>t.length>2);
-       if(tokens.length>=2&&tokens.every(t=>o.split(" ").includes(t)))near.add(r.origin);
-       continue;
-     }
-     matches.push(r);groups.add(JSON.stringify([r.date,r.guide,r.buyer]));
-     used.set(r.id,(used.get(r.id)||0)+1);
-     if(["M","F"].includes(r.sex))actual[r.sex]++;else invalid=true;
-   }
-   return {d,q,actual,matches,near:[...near],invalid:invalid||!n||!dia||!q.M&&!q.F||groups.size>1||near.size>0};
- });
- for(const x of out){
-   x.status=!rows?"Sem dados":x.invalid||x.matches.some(r=>used.get(r.id)>1)?"Por identificar":!x.matches.length?"Aguarda entrada":x.q.M===x.actual.M&&x.q.F===x.actual.F?"Validado":"Divergência";
- }
- return out;
-}
-let entradaRows=null,entradaInfo="",entradaBusy=false;
-async function lerResumo(file){
- if(!window.ExcelJS){
-   await new Promise((ok,fail)=>{
-    const el=document.createElement("script");el.src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
-    el.onload=ok;el.onerror=()=>fail(Error("Falha ao carregar o leitor Excel."));document.head.append(el);
-   });
- }
- const book=new ExcelJS.Workbook();await book.xlsx.load(await file.arrayBuffer());
- const rows=[];
- for(const sheet of book.worksheets){
-   let cols;
-   sheet.eachRow((row,i)=>{
-     if(!cols){
-       if(i>20)return;
-       const headers=Array.from(row.values,(_,j)=>j?nomeEntrada(row.getCell(j).text):'');
-       const idx=["N O SIA","SEXO","ORIGEM","DATA ENTRADA","GUIA ENTRADA","COMPRADOR"].map(k=>headers.indexOf(k));
-       idx[0]=headers.findIndex(h=>/^(N O|NO|N|NR) SIA$/.test(h));
-       if(idx.every(j=>j>0))cols=idx;
-       return;
-     }
-     const [id,sex,origin,date,guide,buyer]=cols.map(j=>{const c=row.getCell(j);return c.type===ExcelJS.ValueType.Formula?c.result:c.value instanceof Date?c.value:typeof c.value==="number"?c.value:c.text.trim()});
-     if(!id&&!origin&&!sex)return;
-     if(!id||!origin||!diaEntrada(date))throw Error("Dados incompletos na linha "+i+" de "+sheet.name);
-     rows.push({id:String(id).trim().toUpperCase(),sex:nomeEntrada(sex),origin:String(origin),date:diaEntrada(date),guide:String(guide||""),buyer:String(buyer||"")});
-   });
-   if(cols)break;
- }
- if(!rows.length)throw Error("Sem entradas reconhecidas. Seleciona o resumo anual.");
- compararEntradas([],rows);
- return rows;
-}
-async function resumoSharePoint(){
- if(!outlook)throw Error("Microsoft 365 indisponível. Recarrega a página.");
- await outlookInit;
- const scopes=["Files.Read"];
- const accounts=outlook.getAllAccounts();
- const account=outlook.getActiveAccount()||(accounts.length===1?accounts[0]:null);
- let auth;
- if(account)try{auth=await outlook.acquireTokenSilent({scopes,account})}catch{}
- if(!auth)throw Error("Sessão Microsoft indisponível.");
- const response=await fetch("https://graph.microsoft.com/v1.0/drives/b!tDspHS-8_06fSneRoEVGiIzQ_wwWK5dJhqGpmrL0k_yVQ7fm29iyQ7jbVXGCuMch/items/01NEJB4KG2YWC65ZBPJVHJM7ZRGFLVOWR6?$select=id,name,lastModifiedDateTime,@microsoft.graph.downloadUrl",{headers:{Authorization:"Bearer "+auth.accessToken},cache:"no-store"});
- if(!response.ok){
 
-   throw Error(response.status===403?"O SharePoint recusou a leitura do resumo (403). Confirma o acesso ao ficheiro e o consentimento Microsoft.":"SharePoint indisponível ("+response.status+").");
- }
- const meta=await response.json(),url=meta["@microsoft.graph.downloadUrl"];
- if(!url||!url.startsWith("https://")||meta.name.toUpperCase()!=="RESUMO ENTRADAS 2026.XLSX")throw Error("Confirma o resumo anual de 2026 no SharePoint.");
- const download=await fetch(url,{credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer"});
- if(!download.ok)throw Error("Falha na leitura do Excel ("+download.status+").");
- return new File([await download.blob()],meta.name,{lastModified:Date.parse(meta.lastModifiedDateTime)});
+ const overlap=requests.some((b,j)=>j!==i&&b.n===n&&(week||b.week?loadingWeek(b.dia)?.monday===loadingWeek(dia)?.monday:b.dia===dia));
+ const show=Number.isInteger(r?.M)&&Number.isInteger(r?.F);
+ const status=!rows?"Validação pendente":invalid||!n||!dia||!q.M&&!q.F||overlap||r?.review?"Por identificar":r===null?"Fora do período disponível":!show?"Aguarda entrada":q.M===r.M&&q.F===r.F?"Validado":"Divergência";
+ return {d,q,actual:r,status,show:show&&status!=="Por identificar"};
+ });
 }
-function verificarEntradas(){
- if(document.hidden||entradaBusy||!S.deals.some(d=>d.estado==="fechado"))return;
- atualizarEntradas();
+async function verificarEntradas(){
+ if(document.hidden||entradaBusy||S.view!=="entradas"&&!S.deals.some(d=>d.estado==="fechado"))return;
+ const refresh=()=>{if(S.view==="entradas")$("#main").innerHTML=viewEntradas()};
+ const queries=pedidosDev(),sig=JSON.stringify(queries);
+ entradaBusy=true;entradaRows=null;refresh();
+ try{
+ const res=await fetch("https://script.google.com/macros/s/AKfycbwXup8VpeCtjPzLl9mXRtZ7V-Bh-wU8oul8jNd_5LtcUfEaQTuMYm6IJ5H-am3X_VH50A/exec",{method:"POST",credentials:"omit",referrerPolicy:"no-referrer",body:JSON.stringify({key:chaveDev(),queries}),signal:AbortSignal.timeout(30000)});
+ const data=await res.json();
+ if(data.error==="acesso"){entradaInfo="Dispositivo por autorizar. Partilha o código de identificação com o administrador.";return}
+ if(data.error==="cache"){entradaInfo="Dispositivo autorizado. A aguardar sincronização das listagens.";return}
+ if(!Array.isArray(data.results)||data.results.length!==queries.length||!(Date.now()-Date.parse(data.atualizado)<2700000))throw Error();
+ entradaSig=sig;entradaRows=data.results;
+ entradaInfo="Dispositivo autorizado · Listagens atualizadas em "+new Date(data.atualizado).toLocaleString("pt-PT");
+ }catch{entradaInfo="Validação pendente. Serviço de entradas indisponível."}
+ finally{entradaBusy=false;refresh();if(sig!==JSON.stringify(pedidosDev()))verificarEntradas()}
 }
 setInterval(verificarEntradas,300000);
 document.addEventListener("visibilitychange",verificarEntradas);
-async function atualizarEntradas(){
- entradaBusy=true;
- const refresh=()=>{if(S.view==="entradas")$("#main").innerHTML=viewEntradas()};
- refresh();
- try{
-   const file=await resumoSharePoint();
-   entradaRows=await lerResumo(file);
-   entradaInfo="Resumo atualizado em "+new Date(file.lastModified).toLocaleString("pt-PT");
- }catch(e){
-   entradaRows=null;
-   entradaInfo="Validação pendente. "+(e.message.includes("403")?"O SharePoint recusou o acesso ao resumo.":e.message.includes("Sessão")?"Sessão Microsoft indisponível.":"Não foi possível ler o resumo anual.");
- }finally{entradaBusy=false;refresh()}
-}
 function viewEntradas(){
  let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Machos e fêmeas por negócio fechado</p></div></div>';
  html+='<details><summary>Identificação do dispositivo</summary><code style="overflow-wrap:anywhere">'+esc(codigoDev)+'</code></details>';
- const results=compararEntradas(S.deals,entradaRows||[]);
- if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
+ const results=compararEntradas(S.deals,entradaSig===JSON.stringify(pedidosDev())?entradaRows:null);
  html+='<p class="muted small" role="status">'+esc(entradaBusy?"A atualizar entradas…":entradaInfo)+'</p>';
+ if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
  for(const x of results){
-   const outside=!((x.d.periodoCarregamento==="semana"?x.d.semanaCarregamento:x.d.dataCarregamento)||"").startsWith("2026-"); const state=entradaRows?(outside?"Fora do resumo de 2026":x.status):"Validação pendente",show=!outside&&x.matches.length&&state!=="Por identificar";
+   const {status:state,show}=x;
    html+='<section class="panel" style="margin-top:16px"><div class="head"><div><h2>'+esc(nomeV(x.d))+'</h2><p class="muted">'+esc(loadingSummary(x.d,dateLong))+'</p></div><strong style="color:'+(state==="Validado"?"#80d888":state==="Divergência"?"#ff968b":"inherit")+'">'+state+'</strong></div>'+
    '<div style="overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>Sexo</th><th>Comprados</th><th>Recebidos</th><th>Diferença</th></tr></thead><tbody>'+
    ["M","F"].map(k=>'<tr><td>'+(k==="M"?"Machos":"Fêmeas")+'</td><td>'+x.q[k]+'</td><td>'+(show?x.actual[k]:"—")+'</td><td>'+(show?x.actual[k]-x.q[k]:"—")+'</td></tr>').join("")+'</tbody></table></div>'+
-   (state==="Por identificar"?'<p>Confirma o produtor, a data, os lotes e as guias. '+esc([...new Set([...x.near,...x.matches.map(r=>r.origin+" · "+r.guide)])].join(", "))+'</p>':'')+
+   (state==="Por identificar"?'<p>Confirma o produtor, a data, os lotes e as guias.</p>':'')+
    '<button class="btn ghost" style="margin-top:12px" data-open="'+esc(x.d.id)+'">Ver negócio</button></section>';
  }
  return html;
