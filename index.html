@@ -125,7 +125,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .df,.dk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.dk{grid-template-columns:repeat(4,minmax(0,1fr))}.dk strong{display:block;font-size:clamp(28px,4vw,42px);margin:10px 0}.dk>div:first-child{background:var(--brand);color:var(--brand-ink)}.dk>div:nth-child(3){border-top:4px solid var(--accent-text)}.dr{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer;padding:10px 0}.dr:hover b{text-decoration:underline}.df select{min-width:0;width:100%}.df label{min-width:0}@media(max-width:680px){.dk{grid-template-columns:repeat(2,minmax(0,1fr))}.dk .panel{padding:12px}.df{grid-template-columns:1fr}}
 </style>
 </head>
-<body><div style="background:#ffcf65;color:#222;text-align:center;padding:8px;font-weight:bold">TESTES · Dados guardados apenas neste navegador</div>
+<body><div style="background:#ffcf65;color:#222;text-align:center;padding:8px;font-weight:bold">TESTES · Negócios locais e histórico de validações partilhado</div>
 <header class="top"><div class="in">
   <div class="brand">Compras de gado<span>Monte do Pasto</span></div>
   <nav aria-label="Secções">
@@ -832,6 +832,34 @@ let filtrosDev={vendedor:"",comprador:""},stampDev="",erroHist="";
 function atuaisDev(){
  return compararEntradas(S.deals,entradaSig===JSON.stringify(pedidosDev())&&Date.now()-Date.parse(stampDev)<2700000?entradaRows:null);
 }
+let partilhaDev=[],estadoPartilha="A consultar o histórico…",histP="",histC="";
+async function partilharDev(){
+ try{
+ const pending=[];
+ for(const k of Object.keys(localStorage).filter(k=>k.startsWith("dev-mf:"))){
+  const id=k.slice(7),h=logDev(id),cursor="dev-sync-v2:"+id;
+  let start=Number(localStorage.getItem(cursor))||0;
+  if(start>h.length)start=0;
+  h.slice(start).forEach(({t,v},i)=>pending.push({event:{id,t,values:JSON.parse(v)},cursor,n:start+i+1}));
+ }
+ do{
+ const batch=pending.splice(0,20);
+ const res=await fetch("https://script.google.com/macros/s/AKfycbwXup8VpeCtjPzLl9mXRtZ7V-Bh-wU8oul8jNd_5LtcUfEaQTuMYm6IJ5H-am3X_VH50A/exec",{method:"POST",credentials:"omit",referrerPolicy:"no-referrer",body:JSON.stringify({key:chaveDev(),action:"history",events:batch.map(x=>x.event)}),signal:AbortSignal.timeout(35000)});
+ const data=await res.json();
+ if(data.error==="acesso")partilhaDev=[];
+ if(!Array.isArray(data.history))throw Error();
+ partilhaDev=data.history;
+ for(const {cursor,n} of batch)localStorage.setItem(cursor,String(n));
+ }while(pending.length);
+ estadoPartilha="Histórico partilhado · "+partilhaDev.length+" registos";
+ }catch{estadoPartilha="Histórico por sincronizar. Nova tentativa automática."}
+}
+function painelHist(){
+ const select=(title,idx,value)=>'<label class="f">'+title+'<select data-hist="'+idx+'"><option value="">Todos</option>'+[...new Set(partilhaDev.map(e=>e.values[idx]))].sort().map(v=>'<option '+(value===v?'selected':'')+'>'+esc(v)+'</option>').join("")+'</select></label>';
+ const filtered=partilhaDev.filter(({values:v})=>(!histP||v[0]===histP)&&(!histC||v[1]===histC));
+ return '<section class="panel" style="margin-top:22px"><h2>Histórico de validações</h2><p role="status">'+esc(estadoPartilha)+'</p>'+(partilhaDev.length?'<div class="df">'+select("Produtor do histórico",0,histP)+select("Comprador do histórico",1,histC)+'</div>'+ (filtered.slice().reverse().map(({id,t,values:v})=>'<div style="border-top:1px solid var(--line);padding:14px 0"><strong>'+esc(v[0])+' · '+esc(v[3])+'</strong><p>'+esc(v[1])+' · '+esc(v[2])+'</p><p>'+esc("Recebidos / comprados · M "+(v[6]??"—")+"/"+v[4]+" · F "+(v[7]??"—")+"/"+v[5])+'</p><small>'+esc(new Date(t).toLocaleString("pt-PT"))+' · '+esc(id)+'</small></div>').join("")||"Sem validações para estes filtros."):'')+'</section>';
+}
+document.addEventListener("change",e=>{if(!e.target.dataset.hist)return;if(e.target.dataset.hist==="0")histP=e.target.value;else histC=e.target.value;render()});
 function logDev(id){try{return JSON.parse(localStorage.getItem("dev-mf:"+id)||"[]")}catch{return []}}
 function gravarDev(){
  for(const x of atuaisDev()){
@@ -879,12 +907,12 @@ function dashboardDev(){
  if(unknown)h+='<p>'+unknown+' por confirmar. Apenas os animais comprados destes negócios entram nos totais.</p>';
  if(!xs.length)h+='<p>Os totais incluem apenas negócios fechados.</p>';
  h+='<section class="panel" aria-live="polite"><h2>Alertas · '+alerts.length+'</h2>'+ (alerts.length?alerts.map(x=>'<button class="dr" data-open="'+esc(x.d.id)+'"><b>'+esc(nomeV(x.d))+'</b><span>'+esc(loadingSummary(x.d,dateLong))+'</span><strong style="color:var(--danger)">'+x.status+(x.show?" · "+["M","F"].map(k=>k+" "+(x.actual[k]-x.q[k]>0?"+":"")+(x.actual[k]-x.q[k])).join(" / "):"")+'</strong></button>').join(""):'<p class="muted">Sem alertas neste filtro.</p>')+'</section>';
- h+='<h2 style="margin-top:28px">Histórico de negócios</h2><p class="muted small">Recebidos / comprados por sexo · Alterações guardadas neste navegador</p>';
+ h+='<h2 style="margin-top:28px">Histórico de negócios</h2><p class="muted small">Recebidos / comprados por sexo · Detalhe local por negócio</p>';
  for(const d of ds){
  const x=xs.find(x=>x.d===d);
  h+='<section class="panel" style="margin:10px 0"><button class="dr" data-open="'+esc(d.id)+'"><span><b>'+esc(nomeV(d))+'</b><br>'+esc(nome(d,"comprador"))+'</span><span>'+esc(loadingSummary(d,dateLong))+'<br>'+ (x?["M","F"].map(k=>k+" "+(x.show?x.actual[k]:"—")+"/"+x.q[k]).join(" · "):esc(String(d.nAnimais||"—"))+" previstos")+'</span><strong>'+(x?x.status:"Aberto")+'</strong></button>'+historicoDev(d)+'</section>'
  }
- return h+(ds.length?"":"<p>Sem negócios para estes filtros.</p>");
+ return h+(ds.length?"":"<p>Sem negócios para estes filtros.</p>")+painelHist();
 }
 document.addEventListener("change",e=>{const k=e.target.dataset.filtro;if(Object.hasOwn(filtrosDev,k)){filtrosDev[k]=e.target.value;render()}});
 function refreshDev(){
@@ -910,8 +938,8 @@ async function verificarEntradas(){
  const queries=flat.slice(i,i+250);
  const res=await fetch("https://script.google.com/macros/s/AKfycbwXup8VpeCtjPzLl9mXRtZ7V-Bh-wU8oul8jNd_5LtcUfEaQTuMYm6IJ5H-am3X_VH50A/exec",{method:"POST",credentials:"omit",referrerPolicy:"no-referrer",body:JSON.stringify({key:chaveDev(),queries}),signal:AbortSignal.timeout(30000)});
  const previous=data?.atualizado;data=await res.json();if(previous&&previous!==data.atualizado)throw Error();
- entradaRows=null;if(data.error==="acesso"){entradaInfo="Dispositivo por autorizar. Partilha o código de identificação com o administrador.";return}
- if(data.error==="cache"){entradaInfo="Dispositivo autorizado. A aguardar sincronização das listagens.";return}
+ entradaRows=null;if(data.error==="acesso"){partilhaDev=[];estadoPartilha="Dispositivo por autorizar.";entradaInfo="Dispositivo por autorizar. Partilha o código de identificação com o administrador.";return}
+ if(data.error==="cache"){await partilharDev();entradaInfo="Dispositivo autorizado. A aguardar sincronização das listagens.";return}
  if(!Array.isArray(data.results)||data.results.length!==queries.length||!(Date.now()-Date.parse(data.atualizado)<2700000))throw Error();
  merged.push(...data.results)
  }
@@ -922,9 +950,9 @@ async function verificarEntradas(){
  if(parts.every(r=>r.M==null))return {};
  return parts.reduce((acc,r)=>({M:acc.M+(r.M||0),F:acc.F+(r.F||0)}),{M:0,F:0});
  });
- entradaSig=sig;entradaRows=data.results;stampDev=data.atualizado;if(sig===JSON.stringify(pedidosDev()))gravarDev();
+ entradaSig=sig;entradaRows=data.results;stampDev=data.atualizado;if(sig===JSON.stringify(pedidosDev())){gravarDev();await partilharDev()}
  entradaInfo="Dispositivo autorizado · Listagens atualizadas em "+new Date(data.atualizado).toLocaleString("pt-PT");
- }catch{entradaRows=null;entradaInfo="Validação pendente. Serviço de entradas indisponível."}
+ }catch{estadoPartilha="Sem ligação ao serviço.";entradaRows=null;entradaInfo="Validação pendente. Serviço de entradas indisponível."}
  finally{entradaBusy=false;refresh();if(sig!==JSON.stringify(pedidosDev()))verificarEntradas()}
 }
 setInterval(verificarEntradas,300000);
