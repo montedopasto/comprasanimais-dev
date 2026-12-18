@@ -122,12 +122,14 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .lg-n{font-weight:600}
 @media (max-width:560px){.lotegrid{grid-template-columns:1fr 1fr 1fr}.lg-first{display:none}.lg-n{grid-column:1/-1;margin-top:8px}}
 @media (prefers-reduced-motion:reduce){.toast{transition:none}}
+.df,.dk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.dk{grid-template-columns:repeat(4,minmax(0,1fr))}.dk strong{display:block;font-size:clamp(28px,4vw,42px);margin:10px 0}.dk>div:first-child{background:var(--brand);color:var(--brand-ink)}.dk>div:nth-child(3){border-top:4px solid var(--accent-text)}.dr{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer;padding:10px 0}.dr:hover b{text-decoration:underline}.df select{min-width:0;width:100%}.df label{min-width:0}@media(max-width:680px){.dk{grid-template-columns:repeat(2,minmax(0,1fr))}.dk .panel{padding:12px}.df{grid-template-columns:1fr}}
 </style>
 </head>
 <body><div style="background:#ffcf65;color:#222;text-align:center;padding:8px;font-weight:bold">TESTES · Dados guardados apenas neste navegador</div>
 <header class="top"><div class="in">
   <div class="brand">Compras de gado<span>Monte do Pasto</span></div>
   <nav aria-label="Secções">
+    <button data-go="dashboard">Dashboard</button>
     <button data-go="lista">Negócios</button>
     <button data-go="novo">Novo negócio</button>
     <button data-go="entradas">Entradas</button>
@@ -817,25 +819,112 @@ function compararEntradas(deals,rows){
    }
 
  const overlap=requests.some((b,j)=>j!==i&&b.n===n&&(week||b.week?loadingWeek(b.dia)?.monday===loadingWeek(dia)?.monday:b.dia===dia));
- const show=Number.isInteger(r?.M)&&Number.isInteger(r?.F);
- const status=!rows?"Validação pendente":invalid||!n||!dia||!q.M&&!q.F||overlap||r?.review?"Por identificar":r===null?"Fora do período disponível":!show?"Aguarda entrada":q.M===r.M&&q.F===r.F?"Validado":"Divergência";
- return {d,q,actual:r,status,show:show&&status!=="Por identificar"};
+ const valid=!!loadingWeek(dia)&&!!n&&!invalid&&(q.M+q.F)>0;
+ const known=r&&Number.isInteger(r.M)&&Number.isInteger(r.F);
+ const actual=known?r:{M:0,F:0};
+ const end=Date.parse(dia)+(week?6:0)*86400000;
+ const late=new Date(end||0).toISOString().slice(0,10)<new Date(stampDev||Date.now()).toLocaleDateString("sv-SE",{timeZone:"Europe/Lisbon"});
+ const status=!valid||overlap||r?.review?"Por identificar":!rows?"Validação pendente":r===null?"Fora do período disponível":!known?(late?"Em atraso":"Aguarda entrada"):r.M>q.M||r.F>q.F?"Divergência":r.M===q.M&&r.F===q.F?"Validado":"Entrada parcial";
+ return {d,q,actual,status,show:valid&&!overlap&&!r?.review&&!!rows&&r!=null&&(known||Object.keys(r).length===0)};
  });
 }
+let filtrosDev={vendedor:"",comprador:""},stampDev="",erroHist="";
+function atuaisDev(){
+ return compararEntradas(S.deals,entradaSig===JSON.stringify(pedidosDev())&&Date.now()-Date.parse(stampDev)<2700000?entradaRows:null);
+}
+function logDev(id){try{return JSON.parse(localStorage.getItem("dev-mf:"+id)||"[]")}catch{return []}}
+function gravarDev(){
+ for(const x of atuaisDev()){
+  if(x.status==="Validação pendente")continue;
+  const h=logDev(x.d.id),v=JSON.stringify([nomeV(x.d),x.d.comprador||"Sem comprador",loadingSummary(x.d,dateLong),x.status,x.q.M,x.q.F,x.show?x.actual.M:null,x.show?x.actual.F:null]);
+  if(h.at(-1)?.v!==v){
+   h.push({v,t:stampDev});
+   try{localStorage.setItem("dev-mf:"+x.d.id,JSON.stringify(h))}catch{erroHist="Sem espaço para guardar o histórico local."}
+  }
+ }
+}
+function alertasDev(xs){
+ return xs.filter(x=>["Divergência","Entrada parcial","Por identificar","Em atraso"].includes(x.status));
+}
+function avisoDev(){
+ const n=alertasDev(atuaisDev()).length,b=document.querySelector('[data-go="dashboard"]');
+ if(b)b.textContent="Dashboard"+(n?" • "+n:"");
+}
+function historicoDev(d){
+ const h=logDev(d.id);
+ return h.length?'<details><summary>Histórico de validação ('+h.length+')</summary>'+h.reverse().map(({v,t})=>{
+ const [p,c,dia,status,m,f,a,b]=JSON.parse(v);
+ return '<p class="small">'+esc(new Date(t).toLocaleString("pt-PT")+" · "+p+" · "+c+" · "+dia+" · "+status+" · M "+(a??"—")+"/"+m+" · F "+(b??"—")+"/"+f)+'</p>'
+ }).join("")+'</details>':"";
+}
+function totaisDev(xs){
+ const ok=xs.filter(x=>x.show),soma=(list,fn)=>list.reduce((a,x)=>a+fn(x),0);
+ return ["M","F"].map(k=>[soma(xs,x=>x.q[k]),soma(ok,x=>x.actual[k]),soma(ok,x=>Math.max(0,x.q[k]-x.actual[k])),soma(ok,x=>Math.max(0,x.actual[k]-x.q[k]))]);
+}
+function dashboardDev(){
+ const nome=(d,k)=>k==="comprador"?(d.comprador||"Sem comprador"):(d.vendedor||"Sem produtor");
+ const fields=Object.keys(filtrosDev);
+ const choices=fields.map(k=>{
+ const opts=[...new Set(S.deals.map(d=>nome(d,k)))].sort((a,b)=>a.localeCompare(b,"pt"));
+ if(!opts.includes(filtrosDev[k]))filtrosDev[k]="";
+ return '<label class="f">'+(k==="comprador"?"Comprador":"Produtor")+'<select data-filtro="'+k+'"><option value="">Todos</option>'+opts.map(o=>'<option '+(o===filtrosDev[k]?"selected":"")+'>'+esc(o)+'</option>').join("")+'</select></label>'
+ }).join("");
+ const ds=S.deals.filter(d=>fields.every(k=>!filtrosDev[k]||nome(d,k)===filtrosDev[k]));
+ const xs=atuaisDev().filter(x=>ds.includes(x.d)),alerts=alertasDev(xs),unknown=xs.filter(x=>!x.show).length;
+ const [m,f]=totaisDev(xs);
+ let h='<div class="head"><div><h1>Dashboard</h1><p class="lead">Compras e entradas · '+xs.length+' negócios fechados · '+(ds.length-xs.length)+' em aberto</p></div><button class="btn ghost" data-go="entradas">Ver entradas</button></div><div class="df">'+choices+'</div><div class="dk">'+["Comprados","Recebidos","Em falta","Em excesso"].map((t,i)=>{
+ const na=i>0&&unknown>0&&unknown===xs.length;
+ return '<div class="panel"><span>'+t+'</span><strong>'+(na?"—":m[i]+f[i])+'</strong><small>'+(na?"Por confirmar":m[i]+" M · "+f[i]+" F")+'</small></div>'
+ }).join("")+'</div><p class="muted small" role="status">'+esc((entradaBusy?"A consultar entradas…":entradaInfo)+" "+erroHist)+'</p>';
+ if(unknown)h+='<p>'+unknown+' por confirmar. Apenas os animais comprados destes negócios entram nos totais.</p>';
+ if(!xs.length)h+='<p>Os totais incluem apenas negócios fechados.</p>';
+ h+='<section class="panel" aria-live="polite"><h2>Alertas · '+alerts.length+'</h2>'+ (alerts.length?alerts.map(x=>'<button class="dr" data-open="'+esc(x.d.id)+'"><b>'+esc(nomeV(x.d))+'</b><span>'+esc(loadingSummary(x.d,dateLong))+'</span><strong style="color:var(--danger)">'+x.status+(x.show?" · "+["M","F"].map(k=>k+" "+(x.actual[k]-x.q[k]>0?"+":"")+(x.actual[k]-x.q[k])).join(" / "):"")+'</strong></button>').join(""):'<p class="muted">Sem alertas neste filtro.</p>')+'</section>';
+ h+='<h2 style="margin-top:28px">Histórico de negócios</h2><p class="muted small">Recebidos / comprados por sexo · Alterações guardadas neste navegador</p>';
+ for(const d of ds){
+ const x=xs.find(x=>x.d===d);
+ h+='<section class="panel" style="margin:10px 0"><button class="dr" data-open="'+esc(d.id)+'"><span><b>'+esc(nomeV(d))+'</b><br>'+esc(nome(d,"comprador"))+'</span><span>'+esc(loadingSummary(d,dateLong))+'<br>'+ (x?["M","F"].map(k=>k+" "+(x.show?x.actual[k]:"—")+"/"+x.q[k]).join(" · "):esc(String(d.nAnimais||"—"))+" previstos")+'</span><strong>'+(x?x.status:"Aberto")+'</strong></button>'+historicoDev(d)+'</section>'
+ }
+ return h+(ds.length?"":"<p>Sem negócios para estes filtros.</p>");
+}
+document.addEventListener("change",e=>{const k=e.target.dataset.filtro;if(Object.hasOwn(filtrosDev,k)){filtrosDev[k]=e.target.value;render()}});
+function refreshDev(){
+ avisoDev();
+ if(["entradas","dashboard"].includes(S.view))$("#main").innerHTML=S.view==="dashboard"?dashboardDev():viewEntradas();
+}
 async function verificarEntradas(){
- if(document.hidden||entradaBusy||S.view!=="entradas"&&!S.deals.some(d=>d.estado==="fechado"))return;
- const refresh=()=>{if(S.view==="entradas")$("#main").innerHTML=viewEntradas()};
+ if(document.hidden||entradaBusy||!["entradas","dashboard"].includes(S.view)&&!S.deals.some(d=>d.estado==="fechado"))return;
+ const refresh=refreshDev;
  const queries=pedidosDev(),sig=JSON.stringify(queries);
- entradaBusy=true;entradaRows=null;refresh();
+ entradaBusy=true;if(!entradaRows)refresh();
  try{
+ const flat=[],ranges=queries.map(q=>{
+ const from=flat.length;
+ for(let j=0;j<(q.week&&loadingWeek(q.dia)?7:1);j++){
+ const dia=j?new Date(Date.parse(q.dia)+j*86400000).toISOString().slice(0,10):q.dia;
+ if(!q.week||dia.startsWith("2026-"))flat.push({...q,dia,week:false});
+ }
+ return [from,flat.length]
+ });
+ const merged=[];let data;
+ for(let i=0;i<Math.max(1,flat.length);i+=250){
+ const queries=flat.slice(i,i+250);
  const res=await fetch("https://script.google.com/macros/s/AKfycbwXup8VpeCtjPzLl9mXRtZ7V-Bh-wU8oul8jNd_5LtcUfEaQTuMYm6IJ5H-am3X_VH50A/exec",{method:"POST",credentials:"omit",referrerPolicy:"no-referrer",body:JSON.stringify({key:chaveDev(),queries}),signal:AbortSignal.timeout(30000)});
- const data=await res.json();
- if(data.error==="acesso"){entradaInfo="Dispositivo por autorizar. Partilha o código de identificação com o administrador.";return}
+ const previous=data?.atualizado;data=await res.json();if(previous&&previous!==data.atualizado)throw Error();
+ entradaRows=null;if(data.error==="acesso"){entradaInfo="Dispositivo por autorizar. Partilha o código de identificação com o administrador.";return}
  if(data.error==="cache"){entradaInfo="Dispositivo autorizado. A aguardar sincronização das listagens.";return}
  if(!Array.isArray(data.results)||data.results.length!==queries.length||!(Date.now()-Date.parse(data.atualizado)<2700000))throw Error();
- entradaSig=sig;entradaRows=data.results;
+ merged.push(...data.results)
+ }
+ data.results=ranges.map(([a,b])=>{
+ const parts=merged.slice(a,b);
+ if(!parts.length||parts.includes(null))return null;
+ if(parts.some(r=>r.review))return {review:true};
+ if(parts.every(r=>r.M==null))return {};
+ return parts.reduce((acc,r)=>({M:acc.M+(r.M||0),F:acc.F+(r.F||0)}),{M:0,F:0});
+ });
+ entradaSig=sig;entradaRows=data.results;stampDev=data.atualizado;if(sig===JSON.stringify(pedidosDev()))gravarDev();
  entradaInfo="Dispositivo autorizado · Listagens atualizadas em "+new Date(data.atualizado).toLocaleString("pt-PT");
- }catch{entradaInfo="Validação pendente. Serviço de entradas indisponível."}
+ }catch{entradaRows=null;entradaInfo="Validação pendente. Serviço de entradas indisponível."}
  finally{entradaBusy=false;refresh();if(sig!==JSON.stringify(pedidosDev()))verificarEntradas()}
 }
 setInterval(verificarEntradas,300000);
@@ -843,12 +932,12 @@ document.addEventListener("visibilitychange",verificarEntradas);
 function viewEntradas(){
  let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Machos e fêmeas por negócio fechado</p></div></div>';
  html+='<details><summary>Identificação do dispositivo</summary><code style="overflow-wrap:anywhere">'+esc(codigoDev)+'</code></details>';
- const results=compararEntradas(S.deals,entradaSig===JSON.stringify(pedidosDev())?entradaRows:null);
+ const results=atuaisDev();
  html+='<p class="muted small" role="status">'+esc(entradaBusy?"A atualizar entradas…":entradaInfo)+'</p>';
  if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
  for(const x of results){
    const {status:state,show}=x;
-   html+='<section class="panel" style="margin-top:16px"><div class="head"><div><h2>'+esc(nomeV(x.d))+'</h2><p class="muted">'+esc(loadingSummary(x.d,dateLong))+'</p></div><strong style="color:'+(state==="Validado"?"#80d888":state==="Divergência"?"#ff968b":"inherit")+'">'+state+'</strong></div>'+
+   html+='<section class="panel" style="margin-top:16px"><div class="head"><div><h2>'+esc(nomeV(x.d))+'</h2><p class="muted">'+esc(loadingSummary(x.d,dateLong))+'</p></div><strong style="color:'+(state==="Validado"?"var(--brand-text)":state==="Divergência"?"var(--danger)":"var(--accent-text)")+'">'+state+'</strong></div>'+
    '<div style="overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>Sexo</th><th>Comprados</th><th>Recebidos</th><th>Diferença</th></tr></thead><tbody>'+
    ["M","F"].map(k=>'<tr><td>'+(k==="M"?"Machos":"Fêmeas")+'</td><td>'+x.q[k]+'</td><td>'+(show?x.actual[k]:"—")+'</td><td>'+(show?x.actual[k]-x.q[k]:"—")+'</td></tr>').join("")+'</tbody></table></div>'+
    (state==="Por identificar"?'<p>Confirma o produtor, a data, os lotes e as guias.</p>':'')+
@@ -887,6 +976,7 @@ function viewForm(){
     <div class="fields">
       <label class="f">Tratamento<input id="f_tratamento" list="tratamentos" value="${esc(d.tratamento)}" placeholder="Sr."></label>
       <datalist id="tratamentos"><option value="Sr."><option value="Sra."><option value="Prof."><option value="Eng."><option value="Dr."><option value="Dra."></datalist>
+      ${fld("f_comprador","Comprador",d.comprador||"","w2","text")}
       ${fld("f_vendedor","Nome",d.vendedor,"w2","text",'autocomplete="off"')}
       ${fld("f_emailVendedor","Email do vendedor",d.emailVendedor,"w2","email")}
       ${fld("f_nAnimais","Nº aproximado de animais",v(d.nAnimais),"","text",'inputmode="numeric"')}
@@ -923,7 +1013,7 @@ function viewForm(){
 function readForm(){
   const d = S.draft, g = id => $("#" + id)?.value ?? "";
   Object.assign(d, {
-    tratamento: g("f_tratamento").trim(), vendedor: g("f_vendedor").trim(), emailVendedor: g("f_emailVendedor").trim(),
+    comprador:g("f_comprador").trim(), tratamento: g("f_tratamento").trim(), vendedor: g("f_vendedor").trim(), emailVendedor: g("f_emailVendedor").trim(),
     nAnimais: num(g("f_nAnimais")),
     lotes: [...document.querySelectorAll(".loterow")].map(r => ({ id: r.dataset.lote, sexo: r.querySelector(".l_sexo").value, categoria: r.querySelector(".l_cat").value.trim(), preco: num(r.querySelector(".l_preco").value) })),
     refM: num(g("f_refM")), refF: num(g("f_refF")), desconto: num(g("f_desconto")) ?? 0, acima: num(g("f_acima")) ?? 100,
@@ -972,6 +1062,9 @@ function viewDefs(){
   const c = S.cfg;
   return `<div class="head"><div><h1>Definições</h1><p class="lead">Ficam guardadas neste computador. Alterar aqui não muda negócios já registados.</p></div></div>
   <div class="panel">
+    <details><summary>Importar cópia de negócios · DEV</summary>
+<p>Cola a coluna Dados do negócio da cópia DEV, sem o cabeçalho. Os ID existentes e os arquivados serão ignorados.</p>
+<textarea id="copiaDev" aria-label="Dados do negócio" rows="3"></textarea><button class="btn" data-act="copiaDev">Importar para este navegador</button><p id="msgDev" role="status"></p></details>
     <h3>Destinatários</h3>
     <div class="fields">
       <label class="f wide">Faturação: vai em Para no email de acordo e em Cc no de valores<textarea id="d_fat" rows="2">${esc(c.faturacao)}</textarea></label>
@@ -999,7 +1092,7 @@ function render(){
   const navKey = S.view === "negocio" ? "lista" : S.view === "form" ? (S.draft?.id ? "lista" : "novo") : S.view;
   const nb = document.querySelector(`nav button[data-go="${navKey}"]`); if (nb) nb.setAttribute("aria-current", "page");
   const m = $("#main");
-  m.innerHTML = S.view === "entradas" ? viewEntradas() : S.view === "form" ? viewForm() : S.view === "negocio" ? viewNegocio() : S.view === "definicoes" ? viewDefs() : viewLista();
+  avisoDev(); m.innerHTML = S.view==="dashboard"?dashboardDev():S.view === "entradas" ? viewEntradas() : S.view === "form" ? viewForm() : S.view === "negocio" ? viewNegocio() : S.view === "definicoes" ? viewDefs() : viewLista();
   refreshAssist();
   if (S.view === "form"){
     const week = loadingWeek(S.draft.semanaCarregamento || S.draft.dataCarregamento);
@@ -1015,7 +1108,7 @@ function render(){
 function go(view, id){
   S.view = view; if (id !== undefined) S.currentId = id;
   if (view === "novo"){ S.view = "form"; S.draft = newDraft(); }
-  render(); if(view==="entradas")verificarEntradas(); window.scrollTo(0, 0);
+  render(); if(["entradas","dashboard"].includes(view))verificarEntradas(); window.scrollTo(0, 0);
 }
 document.addEventListener("click", async e => {
   const t = e.target.closest("[data-go],[data-open],[data-act],[data-copy],[data-copyfirst],[data-draft],[data-seq]"); if (!t) return;
@@ -1026,6 +1119,18 @@ document.addEventListener("click", async e => {
   if (t.dataset.go) return go(t.dataset.go);
   if (t.dataset.open) return go("negocio", t.dataset.open);
   const a = t.dataset.act;
+  if(a==="copiaDev"){
+   try{
+    const rows=$("#copiaDev").value.trim().split(/\r?\n/).map(line=>JSON.parse(line.startsWith('"')?line.slice(1,-1).replace(/""/g,'"'):line));
+    const key="compras-dev-dados",all=JSON.parse(localStorage.getItem(key)||"[]"),n=all.length;
+    for(const d of rows){
+     if(!d.id||!d.vendedor||!Array.isArray(d.lotes)||!["aberto","fechado"].includes(d.estado))throw Error();
+     if(!d.apagadoEm&&!all.some(x=>x.id===d.id))all.push(d);
+    }
+    localStorage.setItem(key,JSON.stringify(all));await syncSheet();$("#copiaDev").value="";$("#msgDev").textContent=(all.length-n)+" negócios importados.";verificarEntradas();
+   }catch{$("#msgDev").textContent="Não foi possível importar. Verifica o formato e o espaço disponível."}
+   return;
+  }
   if (a === "mic") return toggleMic(t);
   if (a === "ai-deal"){ stopMic(); return aiDeal(); }
   if (a === "ai-peso"){ stopMic(); return aiPeso(); }
