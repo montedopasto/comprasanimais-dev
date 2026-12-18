@@ -778,6 +778,20 @@ function assistBox(kind){
     <div class="row"><button class="btn ghost" id="mic_btn" data-act="mic" aria-pressed="false" hidden>Falar</button><button class="btn" id="ai_btn" data-act="ai-peso">Ler pesos</button><span class="status" id="ai_status" aria-live="polite"></span></div></section>`;
 }
 
+function chaveDev(){
+ const k="compras-dev-dispositivo-v1";
+ let v=localStorage.getItem(k);
+ if(!v){v=hexDev(crypto.getRandomValues(new Uint8Array(32)));localStorage.setItem(k,v)}
+ return v;
+}
+function hexDev(bytes){return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("")}
+let codigoDev="";
+async function identificarDev(){
+ try{codigoDev="DEV_"+hexDev(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(chaveDev()))))}
+ catch{codigoDev="Armazenamento indisponível"}
+ if(S.view==="entradas")$("#main").innerHTML=viewEntradas();
+}
+document.addEventListener("DOMContentLoaded",identificarDev);
 function nomeEntrada(v){
  return String(v||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase()
  .replace(/SR\.ª/g,"SRA").replace(/ª/g,"A").replace(/[^A-Z0-9]+/g," ").trim().replace(/^(?:(?:SRA|SR|SENHOR|SENHORA|DONA|D|DR|DRA|ENG) )+/,"").trim();
@@ -898,6 +912,7 @@ async function atualizarEntradas(){
 }
 function viewEntradas(){
  let html='<div class="head"><div><h1>Validação de entradas</h1><p class="lead">Machos e fêmeas por negócio fechado</p></div></div>';
+ html+='<details><summary>Identificação do dispositivo</summary><code style="overflow-wrap:anywhere">'+esc(codigoDev)+'</code></details>';
  const results=compararEntradas(S.deals,entradaRows||[]);
  if(!results.length)return html+'<p class="muted">Ainda não há negócios fechados para validar.</p>';
  html+='<p class="muted small" role="status">'+esc(entradaBusy?"A atualizar entradas…":entradaInfo)+'</p>';
